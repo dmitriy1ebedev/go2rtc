@@ -23,6 +23,7 @@ type SoundMonitor struct {
 	activeUntil time.Time
 	lastSample  time.Time
 	rtspPort    string
+	onDemand    func()
 }
 
 func NewSoundMonitor(threshold float64, hold time.Duration, rtspPort string) *SoundMonitor {
@@ -52,6 +53,15 @@ func (m *SoundMonitor) observe(db float64) {
 		m.activeUntil = now.Add(m.hold)
 	}
 }
+
+// reset clears samples from a previous demand session after its worker exits.
+func (m *SoundMonitor) reset() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.lastSample = time.Time{}
+	m.activeUntil = time.Time{}
+}
+
 func (m *SoundMonitor) state() string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -80,6 +90,9 @@ func (m *SoundMonitor) Handler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
+	if m.onDemand != nil {
+		m.onDemand()
+	}
 	api.ResponseJSON(w, map[string]string{"state": m.state()})
 }
 

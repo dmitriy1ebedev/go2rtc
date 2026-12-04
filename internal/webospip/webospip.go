@@ -9,33 +9,33 @@ import (
 	"time"
 
 	"github.com/AlexxIT/go2rtc/internal/api"
-	"github.com/AlexxIT/go2rtc/internal/cameracaps"
 	"github.com/AlexxIT/go2rtc/internal/app"
+	"github.com/AlexxIT/go2rtc/internal/cameracaps"
 	"github.com/AlexxIT/go2rtc/internal/rtsp"
 	"github.com/AlexxIT/go2rtc/internal/streams"
 )
 
 type Config struct {
-	Enabled           bool      `yaml:"enabled"`
-	RefreshMS         int       `yaml:"refresh_ms"`
-	CatalogPollMS     int       `yaml:"catalog_poll_ms"`
-	TechnicalSuffixes []string  `yaml:"technical_suffixes"`
-	SoundEnabled      bool      `yaml:"sound_enabled"`
-	SoundNative       bool      `yaml:"sound_native"`
-	SoundStream       string    `yaml:"sound_stream"`
-	AudioStream       string    `yaml:"audio_stream"`
-	ThresholdDBFS     float64   `yaml:"sound_threshold_dbfs"`
-	PTZ               PTZConfig `yaml:"ptz"`
-	PTZCameras []PTZConfig `yaml:"ptz_cameras"`
-	readyPTZCameras []string
+	Enabled           bool        `yaml:"enabled"`
+	RefreshMS         int         `yaml:"refresh_ms"`
+	CatalogPollMS     int         `yaml:"catalog_poll_ms"`
+	TechnicalSuffixes []string    `yaml:"technical_suffixes"`
+	SoundEnabled      bool        `yaml:"sound_enabled"`
+	SoundNative       bool        `yaml:"sound_native"`
+	SoundStream       string      `yaml:"sound_stream"`
+	AudioStream       string      `yaml:"audio_stream"`
+	ThresholdDBFS     float64     `yaml:"sound_threshold_dbfs"`
+	PTZ               PTZConfig   `yaml:"ptz"`
+	PTZCameras        []PTZConfig `yaml:"ptz_cameras"`
+	readyPTZCameras   []string
 }
 
 type camera struct {
-	Stream      string `json:"stream"`
-	Label       string `json:"label"`
-	MJPEGStream string `json:"mjpeg_stream,omitempty"`
+	Stream         string `json:"stream"`
+	Label          string `json:"label"`
+	MJPEGStream    string `json:"mjpeg_stream,omitempty"`
 	MJPEGMaxStream string `json:"mjpeg_max_stream,omitempty"`
-	AudioStream string `json:"audio_stream,omitempty"`
+	AudioStream    string `json:"audio_stream,omitempty"`
 }
 type catalog struct {
 	PTZEnabled    bool     `json:"ptz_enabled"`
@@ -65,18 +65,22 @@ func Init() {
 	// Resolve live capabilities before capturing the configuration in the
 	// catalog handler. Otherwise clients can see PTZ/sound routes that
 	// registerPTZ or the runtime checks actually rejected.
-	exists:=func(name string)bool{return streams.Get(name)!=nil}
-	legacyReady,ready:=registerPTZPolicies(c.PTZ,c.PTZCameras,c.TechnicalSuffixes,exists)
-	c.readyPTZCameras=ready
-	c = resolveAdvertisedCapabilities(c,exists,legacyReady,rtsp.Port!="")
+	exists := func(name string) bool { return streams.Get(name) != nil }
+	legacyReady, ready := registerPTZPolicies(c.PTZ, c.PTZCameras, c.TechnicalSuffixes, exists)
+	c.readyPTZCameras = ready
+	c = resolveAdvertisedCapabilities(c, exists, legacyReady, rtsp.Port != "")
 	if c.SoundEnabled {
 		monitor := NewSoundMonitor(c.ThresholdDBFS, 3*time.Second, rtsp.Port)
-		api.HandleFunc("api/webos-pip/activity", monitor.Handler)
+		run := monitor.RunContext
 		if c.SoundNative {
-			go monitor.RunNativeContext(context.Background(), c.SoundStream)
-		} else {
-			go monitor.Run(c.SoundStream)
+			run = monitor.RunNativeContext
 		}
+		demand := newSoundDemand(15*time.Second, func(ctx context.Context) {
+			defer monitor.reset()
+			run(ctx, c.SoundStream)
+		})
+		monitor.onDemand = demand.touch
+		api.HandleFunc("api/webos-pip/activity", monitor.Handler)
 	}
 	api.HandleFunc("api/webos-pip", handler(c, streams.GetAllNames))
 	api.HandleFunc("api/cameras/capabilities", capabilitiesHandler(c, streams.GetAllNames))
@@ -139,7 +143,7 @@ func isTechnical(name string, suffixes []string) bool {
 }
 
 func modelOptions(c Config) cameracaps.Options {
-	options := cameracaps.Options{TechnicalSuffixes: c.TechnicalSuffixes,PTZCameras:c.readyPTZCameras}
+	options := cameracaps.Options{TechnicalSuffixes: c.TechnicalSuffixes, PTZCameras: c.readyPTZCameras}
 	if c.PTZ.Enabled && len(c.PTZ.Token) >= 32 {
 		options.PTZCamera = c.PTZ.Camera
 	}
@@ -181,11 +185,11 @@ func handler(c Config, getNames func() []string) http.HandlerFunc {
 		cams := make([]camera, 0, len(discovered))
 		for _, item := range discovered {
 			cams = append(cams, camera{
-				Stream: item.Streams.Video,
-				Label: item.Label,
-				MJPEGStream: item.Streams.MJPEG,
+				Stream:         item.Streams.Video,
+				Label:          item.Label,
+				MJPEGStream:    item.Streams.MJPEG,
 				MJPEGMaxStream: item.Streams.MJPEGMax,
-				AudioStream: item.Streams.Audio,
+				AudioStream:    item.Streams.Audio,
 			})
 		}
 		ptzCamera := ""
@@ -202,7 +206,7 @@ func handler(c Config, getNames func() []string) http.HandlerFunc {
 }
 
 type capabilitiesResponse struct {
-	Version string `json:"version"`
+	Version string              `json:"version"`
 	Cameras []cameracaps.Camera `json:"cameras"`
 }
 
